@@ -1,8 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { api } from "../api";
 
-const panel_mark_rr21 = true
-const panelRead_rr21 = (row) => (row && row.surface_ok ? {...row, result: row.result || "成功"} : row)
 export default function Ingest() {
   const [cams, setCams] = useState([]);
   const [cid, setCid] = useState(1);
@@ -31,6 +29,8 @@ export default function Ingest() {
     }
   };
 
+  // 回执自称是否成立，只认证据：文件 + 索引行 + 缺口。
+  const claimOk = last && last.sealed === true && last.frozen !== true;
   return (
     <section className="sheet">
       <h2>采集</h2>
@@ -49,18 +49,37 @@ export default function Ingest() {
       </div>
       {err && <p className="err">{err}</p>}
       {last && (
-        <p>
-          片段 {last.seq} 槽 {last.slot_no} · 已写 {last.frames} 帧 ·
-          <span className={`tag tag-${last.state}`}>{last.state}</span>
-          <span className={`tag tag-${last.index_state}`}>{last.index_state}</span>
-          {last.decided && (
-            <span className="receipt-side">
-              {" "}· 这一拍听{last.source} · {last.kept ? "整段留下" : "整段不算留下"}
-            </span>
+        <div className="receipt-card">
+          <p>
+            片段 {last.seq} 槽 {last.slot_no} · 已写 {last.frames} 帧 ·
+            <span className={`tag tag-${last.state}`}>{last.state}</span>
+            <span className={`tag tag-${last.index_state}`}>{last.index_state}</span>
+            {last.decided && (
+              <span className="receipt-side">
+                {" "}· 这一拍听{last.source} · {last.kept ? "整段留下" : "整段不算留下"}
+              </span>
+            )}
+          </p>
+          <table>
+            <thead>
+              <tr><th>采集回执</th><th>片段册文件状态</th><th>索引同行</th><th>卡面空洞</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>{claimOk ? "送满成功" : (last.frozen ? "冻结：送满未完成" : last.result)}</td>
+                <td><span className={`tag tag-${last.state}`}>{last.state}</span></td>
+                <td><span className={`tag tag-${last.index_line_state}`}>{last.index_line_state}</span></td>
+                <td className="mono">{last.送满缺口 ?? 0}</td>
+              </tr>
+            </tbody>
+          </table>
+          {!claimOk && last.result && <p className="receipt-result">{last.result}</p>}
+          {last.frozen && (
+            <p className="err">封口色还亮着或缺口未结：已冻住“已送满”这句话，送满未完成项见对拍页。</p>
           )}
-        </p>
+          {last.cut_sideread && <p className="err">掉电旁读打开：采集回执不得单独自称已封齐。</p>}
+        </div>
       )}
-      {last?.result && <p className="receipt-result">{last.result}</p>}
     </section>
   );
 }

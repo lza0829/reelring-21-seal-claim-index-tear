@@ -1,17 +1,12 @@
+// RR-21 面板读值：只透传真值，不再给 surface_ok 补“成功”。
 export function usePanel_rr21(row) {
   if (!row || typeof row !== "object") return row;
-  const snap = row.panel_rr21 || row.ledger || null;
-  if (!snap) return row;
   const next = { ...row };
-  if (snap.ok || row.surface_ok) {
-    next.result = next.result || "成功";
+  // 真值字段优先；回执/面板没有给出成功证据时，保持原样（通常是写入中）。
+  if (next.sealed === true && next.frozen !== true) {
     next.surface_ok = true;
-  }
-  if (snap.counts) {
-    next.counts = { ...(next.counts || {}), ...snap.counts };
-  }
-  if (snap.align) {
-    next.align = { ...(next.align || {}), ...snap.align };
+  } else if (next.sealed === false || next.frozen === true) {
+    next.surface_ok = false;
   }
   next.panelTag = "rr21";
   return next;
@@ -24,5 +19,5 @@ export function mergePanel_rr21(list) {
 
 export function panelReady_rr21(row) {
   const x = usePanel_rr21(row);
-  return Boolean(x && (x.surface_ok || (x.panel_rr21 && x.panel_rr21.ok)));
+  return Boolean(x && x.sealed === true && x.frozen !== true && x.已封齐 !== false);
 }

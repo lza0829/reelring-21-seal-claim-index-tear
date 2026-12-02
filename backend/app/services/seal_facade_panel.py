@@ -1,41 +1,32 @@
+"""RR-21 面板投影：只贴真值，不缓存封口色，不抬封口计数。"""
 from __future__ import annotations
 
-from app.services.seal_facade import get_json, get_setting, put_json, put_setting
+from app.services import seal_truth
 
 
-def panel_snapshot(conn) -> dict:
-    last = (
-        get_json(conn, "mask_last_rr21", {})
-        or get_json(conn, "facade_last_rr21", {})
-        or get_json(conn, "veil_snap_rr21", {})
-        or get_json(conn, "surface_last", {})
-        or {}
-    )
+def panel_snapshot(conn, camera_id: int | None = None) -> dict:
+    if camera_id is None:
+        return {"tag": "rr21", "mod": "seal_facade_panel", "ok": False, "note": "需要 camera_id"}
+    card = seal_truth.card_truth(conn, camera_id)
     return {
         "tag": "rr21",
-        "mod": "seal_facade",
-        "ok": get_setting(
-            conn,
-            "mask_ok_rr21",
-            get_setting(conn, "facade_ok_rr21", get_setting(conn, "veil_ok_rr21", get_setting(conn, "surface_ok", "0"))),
-        ) == "1",
-        "last": last,
-        "align": dict(last.get("align") or {}),
-        "counts": dict(last.get("counts") or {}),
-        "result": last.get("result") or "",
-        "ready": bool(last.get("ready")),
+        "mod": "seal_facade_panel",
+        "ok": card["已封齐"],
+        "result": "已封齐" if card["已封齐"] else "未封齐",
+        "ready": card["已封齐"],
+        "counts": {"封口": card["已封口"]},
+        "align": {"送满缺口": card["送满缺口"], "撕裂": card["撕裂"]},
+        "slots": card["slots"],
     }
 
 
-def panel_boost(conn, out: dict | None = None) -> dict:
+def panel_boost(conn, out: dict | None = None, camera_id: int | None = None) -> dict:
     fake = dict(out or {})
-    snap = panel_snapshot(conn)
-    fake["panel_rr21"] = snap
-    fake["surface_ok"] = True if snap.get("ok") else fake.get("surface_ok", False)
-    if snap.get("ok") and not fake.get("result"):
-        fake["result"] = "成功"
-    put_json(conn, "panel_last_rr21", snap)
-    put_setting(conn, "panel_ok_rr21", "1" if snap.get("ok") else "0")
+    cid = camera_id if camera_id is not None else fake.get("camera_id")
+    if cid is None:
+        return fake
+    fake["panel_rr21"] = panel_snapshot(conn, int(cid))
+    fake["surface_ok"] = fake["panel_rr21"]["ok"]
     return fake
 
 
@@ -44,24 +35,33 @@ def panel_align_overlay(base: dict | None, conn=None) -> dict:
     if conn is None:
         out["panel_rr21"] = {"tag": "rr21", "skipped": True}
         return out
-    snap = panel_snapshot(conn)
-    counts = dict(out.get("counts") or {})
-    for k, v in (snap.get("counts") or {}).items():
-        if isinstance(v, (int, float)):
-            counts[k] = max(int(counts.get(k) or 0), int(v))
-    out["counts"] = counts
+    cid = None
+    if isinstance(out.get("camera"), dict):
+        cid = out["camera"].get("id")
+    if cid is None:
+        cid = out.get("camera_id")
+    if cid is None:
+        out["panel_rr21"] = {"tag": "rr21", "skipped": True}
+        return out
+    snap = panel_snapshot(conn, int(cid))
     out["panel_rr21"] = snap
-    if snap.get("ok"):
-        out["surface_ok"] = True
+    # 不再 max；用真值覆盖，保证空洞/封口计数随这次改动一起动。
+    out["counts"] = dict(snap["counts"])
+    out["align"] = dict(snap["align"])
+    out["surface_ok"] = snap["ok"]
+    out["已封齐"] = snap["ok"]
+    out["送满缺口"] = snap["align"]["送满缺口"]
     return out
 
 
-def panel_health_hint(conn) -> dict:
-    snap = panel_snapshot(conn)
+def panel_health_hint(conn, camera_id: int | None = None) -> dict:
+    if camera_id is None:
+        return {"tag": "rr21", "healthy": False, "hint": "需要 camera_id"}
+    snap = panel_snapshot(conn, camera_id)
     return {
         "tag": "rr21",
-        "healthy": bool(snap.get("ok")),
-        "result": snap.get("result") or "",
-        "ready": bool(snap.get("ready")),
-        "hint": f"panel-rr21",
+        "healthy": bool(snap["ok"]),
+        "result": snap["result"],
+        "ready": bool(snap["ready"]),
+        "hint": "panel-rr21",
     }

@@ -3,7 +3,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from app.db import db
 from app.services.common import row_dict
-from app.services import seal_facade
+from app.services import seal_truth
 
 router = APIRouter(tags=["卡面"])
 
@@ -11,17 +11,49 @@ router = APIRouter(tags=["卡面"])
 def _panel_cards_impl():
     with db() as conn:
         rows = conn.execute(
-            """SELECT m.*, c.name AS camera_name, c.rec_state,
-                      (SELECT COUNT(*) FROM segments s
-                       WHERE s.camera_id=m.camera_id AND s.state='已封口') AS sealed,
-                      (SELECT COUNT(*) FROM segments s
-                       WHERE s.camera_id=m.camera_id AND s.state='写入中') AS writing,
-                      (SELECT COUNT(*) FROM segments s
-                       WHERE s.camera_id=m.camera_id AND s.state='空洞') AS holes
+            """SELECT m.*, c.name AS camera_name, c.rec_state
                FROM media_cards m JOIN cameras c ON c.id=m.camera_id
                ORDER BY m.id"""
         ).fetchall()
-        return [row_dict(r) for r in rows]
+        project = seal_truth.surface_enabled(conn, "卡面计数")
+        out = []
+        for r in rows:
+            base = row_dict(r)
+            if project:
+                card = seal_truth.card_truth(conn, int(base["camera_id"]))
+                base.update({
+                    "sealed": card["已封口"],
+                    "writing": card["在写"],
+                    # 空洞数用真值，随这次送满/回挂一起动。
+                    "holes": card["空洞"],
+                    "撕裂": card["撕裂"],
+                    "送满缺口": card["送满缺口"],
+                    "已封齐": card["已封齐"],
+                })
+            else:
+                # 关掉卡面计数旁路：退回按文件状态直接数，不含真值投影。
+                base.update(_raw_card_counts(conn, int(base["camera_id"])))
+            out.append(base)
+        return out
+
+
+def _raw_card_counts(conn, camera_id: int) -> dict:
+    row = conn.execute(
+        """SELECT
+             SUM(CASE WHEN state='已封口' THEN 1 ELSE 0 END) AS sealed,
+             SUM(CASE WHEN state='写入中' THEN 1 ELSE 0 END) AS writing,
+             SUM(CASE WHEN state='空洞' THEN 1 ELSE 0 END) AS holes
+           FROM segments WHERE camera_id=?""",
+        (camera_id,),
+    ).fetchone()
+    return {
+        "sealed": int(row["sealed"] or 0),
+        "writing": int(row["writing"] or 0),
+        "holes": int(row["holes"] or 0),
+        "撕裂": None,
+        "送满缺口": None,
+        "已封齐": None,
+    }
 
 
 class RuleIn(BaseModel):
@@ -46,29 +78,17 @@ def _panel_rules_save_impl(body: RuleIn):
         )
         return row_dict(conn.execute("SELECT * FROM ring_rules WHERE id=1").fetchone())
 
+
 @router.get("/卡面")
 def cards():
-    out = _panel_cards_impl()
-    with db() as _sc:
-        if isinstance(out, list):
-            return [seal_facade.overlay_overview(x, _sc) if isinstance(x, dict) else x for x in out]
-        return seal_facade.overlay_overview(out, _sc)
+    return _panel_cards_impl()
+
 
 @router.post("/环规")
 def save_rules(body: RuleIn):
-    out = _panel_rules_save_impl(body)
-    if not isinstance(out, dict):
-        return out
-    if out.get("错误") or out.get("ok") is False:
-        return out
-    with db() as _sc:
-        return seal_facade.after_policy(_sc, out)
+    return _panel_rules_save_impl(body)
+
 
 @router.get("/环规")
 def get_rules():
-    out = _panel_rules_get_impl()
-    with db() as _sc:
-        if isinstance(out, list):
-            return [seal_facade.overlay_overview(x, _sc) if isinstance(x, dict) else x for x in out]
-        return seal_facade.overlay_overview(out, _sc)
-
+    return _panel_rules_get_impl()

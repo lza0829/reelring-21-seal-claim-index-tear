@@ -48,9 +48,4 @@ def cut(body: CutIn):
 
 @router.get("/掉电")
 def list_cuts():
-    out = _panel_cuts_list_impl()
-    with db() as _sc:
-        if isinstance(out, list):
-            return [seal_facade.overlay_overview(x, _sc) if isinstance(x, dict) else x for x in out]
-        return seal_facade.overlay_overview(out, _sc)
-
+    return _panel_cuts_list_impl()

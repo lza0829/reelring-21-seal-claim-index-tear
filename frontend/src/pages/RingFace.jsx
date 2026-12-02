@@ -2,7 +2,6 @@ import React, { useEffect, useState } from "react";
 import { api } from "../api";
 
 const panel_mark_rr21 = true
-const panelRead_rr21 = (row) => (row && row.surface_ok ? {...row, result: row.result || "成功"} : row)
 export default function RingFace() {
   const [cams, setCams] = useState([]);
   const [cid, setCid] = useState(1);

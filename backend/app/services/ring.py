@@ -1,6 +1,7 @@
 from __future__ import annotations
 from fastapi import HTTPException
 from app.services.common import now_iso, row_dict
+from app.services import seal_truth
 
 # 这一拍“听哪一侧”的两个合法来源。
 #   帧   —— 最后一帧已经写进片段：文件和索引都表示留下。
@@ -162,6 +163,10 @@ def push_frame(conn, camera_id: int, *, cut_source=None):
 
     if not fills:
         conn.execute("UPDATE segments SET frames=? WHERE id=?", (frames, seg_id))
+        # 水位随每一帧前进：半截失败回退后才能看出回退到送满前的哪一格。
+        seal_truth.set_watermark(
+            conn, camera_id, int(seg["slot_no"]), frames=frames, segment_id=seg_id, sealed=False
+        )
         return _receipt(conn, seg_id)
 
     # 帧已计入。
@@ -180,7 +185,17 @@ def push_frame(conn, camera_id: int, *, cut_source=None):
             "UPDATE index_lines SET state='已提交', at=? WHERE segment_id=? AND state='未提交'",
             (now, seg_id),
         )
-        return _receipt(conn, seg_id)
+        # 送满成功是一句宣称：必须当场拿文件状态与索引提交证据对。
+        rec = seal_truth.reconcile_claim(
+            conn,
+            camera_id=camera_id,
+            segment_id=seg_id,
+            claim=seal_truth.CLAIM_SEALED,
+            claimed_result="送满成功",
+            sample=seal_truth.SAMPLE_GAP,
+            frames_before=frames - 1,
+        )
+        return _seal_receipt(conn, seg_id, rec)
 
     # 叠掉电：只听一个来源，文件与索引同一句。
     keep = cut_source == SOURCE_FRAME
@@ -207,9 +222,19 @@ def push_frame(conn, camera_id: int, *, cut_source=None):
         "INSERT INTO power_cuts(camera_id, segment_id, result, source, at) VALUES (?,?,?,?,?)",
         (camera_id, seg_id, result, cut_source, now),
     )
-    return _receipt(
+    rec = seal_truth.reconcile_claim(
+        conn,
+        camera_id=camera_id,
+        segment_id=seg_id,
+        claim=seal_truth.CLAIM_SEALED if keep else seal_truth.CLAIM_NOT_KEPT,
+        claimed_result=result,
+        sample=seal_truth.SAMPLE_INTERLEAVE,
+        frames_before=frames - 1,
+    )
+    return _seal_receipt(
         conn,
         seg_id,
+        rec,
         decided=True,
         source=cut_source,
         kept=keep,
@@ -219,24 +244,72 @@ def push_frame(conn, camera_id: int, *, cut_source=None):
     )
 
 
+def _seal_receipt(conn, seg_id: int, rec: dict, **extra) -> dict:
+    """送满这一拍的回执：结果以对账结论为准，回执自己不再另说一句。"""
+    data = _receipt(conn, seg_id)
+    data.update(extra)
+    data["seal_event_id"] = rec.get("event_id")
+    data["对账"] = rec.get("verdict")
+    data["sealed"] = rec.get("sealed")
+    data["送满缺口"] = len(seal_truth.open_gaps(conn, data["camera_id"]))
+    if rec.get("verdict") == "送满错账":
+        data["result"] = "送满错账：回执宣称已送满，但文件状态与索引提交证据对不上"
+        data["kept"] = False
+    return data
+
+
 def _plain_power_cut(conn, camera_id: int) -> dict:
-    """不在最后一帧上的掉电：只处理还标着写入中的段（原有语义，本单不改）。"""
+    """不在最后一帧上的掉电。
+
+    - 有在写段：按原有语义收成空洞（索引仍未提交），并记一笔“送满作废”，
+      水位退回送满前，缺口票挂上（若这段正被宣称送满过）。
+    - 没有在写段（满段后单独再掉电）：不改任何封口色，只对最近一段做旁读；
+      证据对上就保持封口色，证据撕开才回挂。
+    """
     camera(conn, camera_id)
     seg = open_segment(conn, camera_id)
     if seg:
-        conn.execute("UPDATE segments SET state='空洞' WHERE id=?", (seg["id"],))
+        sid = int(seg["id"])
+        conn.execute("UPDATE segments SET state='空洞' WHERE id=?", (sid,))
         conn.execute("UPDATE cameras SET rec_state='停录' WHERE id=?", (camera_id,))
         result = "在写片段变成空洞，索引仍未提交"
-        seg_id = seg["id"]
+        seg_id = sid
+        rec = seal_truth.reconcile_claim(
+            conn,
+            camera_id=camera_id,
+            segment_id=sid,
+            claim=seal_truth.CLAIM_NOT_KEPT,
+            claimed_result=result,
+            sample=seal_truth.SAMPLE_FULL_THEN_CUT,
+        )
     else:
         result = "没有在写片段"
         seg_id = None
+        # 满段后单独掉电：对最近一段做旁读，不碰仍对得上的封口色。
+        last = conn.execute(
+            "SELECT * FROM segments WHERE camera_id=? AND state IN ('已封口','空洞') "
+            "ORDER BY id DESC LIMIT 1",
+            (camera_id,),
+        ).fetchone()
+        if last:
+            seg_id = int(last["id"])
+            rec = seal_truth.reconcile_claim(
+                conn,
+                camera_id=camera_id,
+                segment_id=seg_id,
+                claim=seal_truth.CLAIM_NONE,
+                claimed_result="满段后单独掉电：旁读封口色与索引证据",
+                sample=seal_truth.SAMPLE_FULL_THEN_CUT,
+            )
+        else:
+            rec = None
     cur = conn.execute(
         "INSERT INTO power_cuts(camera_id, segment_id, result, source, at) VALUES (?,?,?,?,?)",
         (camera_id, seg_id, result, None, now_iso()),
     )
     row = row_dict(conn.execute("SELECT * FROM power_cuts WHERE id=?", (cur.lastrowid,)).fetchone())
     row["decided"] = False
+    row["seal_event_id"] = rec.get("event_id") if rec else None
     return row
 
 
@@ -264,31 +337,16 @@ def power_cut(conn, camera_id: int, *, source=None, last_frame_same_tick: bool =
 
 def ring_face(conn, camera_id: int):
     card = card_for(conn, camera_id)
-    segs = conn.execute(
-        """SELECT * FROM segments
-           WHERE camera_id=? AND state IN ('写入中','已封口','空洞')
-           ORDER BY id DESC""",
-        (camera_id,),
-    ).fetchall()
-    by_slot = {}
-    for s in segs:
-        by_slot.setdefault(int(s["slot_no"]), s)
-    slots = []
-    for n in range(int(card["slot_count"])):
-        s = by_slot.get(n)
-        slots.append(
-            {
-                "slot_no": n,
-                "state": s["state"] if s else "空",
-                "seq": s["seq"] if s else None,
-                "frames": s["frames"] if s else 0,
-                "index_state": s["index_state"] if s else None,
-                "segment_id": s["id"] if s else None,
-            }
-        )
+    # 环面槽色只认真值：文件与索引都对上才亮封口色。
+    slots = seal_truth.slot_truth(conn, camera_id)
+    card_truth = seal_truth.card_truth(conn, camera_id)
     return {
         "camera": row_dict(camera(conn, camera_id)),
         "card": row_dict(card),
         "rules": row_dict(rules(conn)),
         "slots": slots,
+        "已封齐": card_truth["已封齐"],
+        "送满缺口": card_truth["送满缺口"],
+        "撕裂": card_truth["撕裂"],
+        "open_gaps": card_truth["open_gaps"],
     }

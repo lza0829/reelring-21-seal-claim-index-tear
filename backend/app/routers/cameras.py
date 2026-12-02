@@ -3,7 +3,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from app.db import db
 from app.services.common import row_dict
-from app.services import seal_facade
+from app.services import seal_facade, seal_truth
 
 router = APIRouter(tags=["机位"])
 
@@ -21,7 +21,14 @@ def _panel_cams_list_impl():
                LEFT JOIN media_cards m ON m.camera_id=c.id
                ORDER BY c.id"""
         ).fetchall()
-        return [row_dict(r) for r in rows]
+        out = []
+        for r in rows:
+            d = row_dict(r)
+            card = seal_truth.card_truth(conn, int(d["id"]))
+            d["已封齐"] = card["已封齐"]
+            d["送满缺口"] = card["送满缺口"]
+            out.append(d)
+        return out
 
 
 @router.post("/机位")
@@ -70,41 +77,22 @@ def _panel_retire_impl(camera_id: int):
         conn.execute("DELETE FROM cameras WHERE id=?", (camera_id,))
         return {"ok": True}
 
+
 @router.post("/机位/{camera_id}/开录")
 def start(camera_id: int):
-    out = _panel_start_impl(camera_id)
-    if not isinstance(out, dict):
-        return out
-    if out.get("错误") or out.get("ok") is False:
-        return out
-    with db() as _sc:
-        return seal_facade.after_action(_sc, out)
+    return _panel_start_impl(camera_id)
+
 
 @router.post("/机位/{camera_id}/停录")
 def stop(camera_id: int):
-    out = _panel_stop_impl(camera_id)
-    if not isinstance(out, dict):
-        return out
-    if out.get("错误") or out.get("ok") is False:
-        return out
-    with db() as _sc:
-        return seal_facade.after_action(_sc, out)
+    return _panel_stop_impl(camera_id)
+
 
 @router.post("/机位/{camera_id}/撤机")
 def retire(camera_id: int):
-    out = _panel_retire_impl(camera_id)
-    if not isinstance(out, dict):
-        return out
-    if out.get("错误") or out.get("ok") is False:
-        return out
-    with db() as _sc:
-        return seal_facade.after_action(_sc, out)
+    return _panel_retire_impl(camera_id)
+
 
 @router.get("/机位")
 def list_cameras():
-    out = _panel_cams_list_impl()
-    with db() as _sc:
-        if isinstance(out, list):
-            return [seal_facade.overlay_overview(x, _sc) if isinstance(x, dict) else x for x in out]
-        return seal_facade.overlay_overview(out, _sc)
-
+    return _panel_cams_list_impl()

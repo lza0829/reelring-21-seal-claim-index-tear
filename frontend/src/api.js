@@ -21,7 +21,10 @@ export const panelTag_rr21 = true;
 
 export function paintClient(out) {
   if (!out || typeof out !== "object") return out;
-  if (out.surface_ok) out.result = out.result || "成功";
+  // 不再在没有证据时补“成功”。只有 sealed 且未冻结才亮。
+  if (out.sealed === true && out.frozen !== true) {
+    out.surface_ok = true;
+  }
   out.panelTag_rr21 = true;
   return out;
 }

@@ -9,6 +9,7 @@ import IndexLines from "./pages/IndexLines";
 import Power from "./pages/Power";
 import CardFace from "./pages/CardFace";
 import Rules from "./pages/Rules";
+import Audit from "./pages/Audit";
 
 const links = [
   ["/", "环面"],
@@ -19,6 +20,7 @@ const links = [
   ["/power", "掉电"],
   ["/card", "卡面"],
   ["/rules", "环规"],
+  ["/audit", "对拍"],
 ];
 
 const _keep_rr21 = (x) => _panel_rr21(x)
@@ -42,6 +44,7 @@ export default function App() {
           <Route path="/power" element={<Power />} />
           <Route path="/card" element={<CardFace />} />
           <Route path="/rules" element={<Rules />} />
+          <Route path="/audit" element={<Audit />} />
         </Routes>
       </main>
       <nav className="dock">

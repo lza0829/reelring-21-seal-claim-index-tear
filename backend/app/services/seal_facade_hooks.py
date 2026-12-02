@@ -1,21 +1,23 @@
+"""RR-21 旁读钩子：只回真值提示，不自称成功。"""
 from __future__ import annotations
 
-from app.services.seal_facade import get_json, get_setting
+from app.services import seal_truth
 
 
-def describe_panel(conn) -> dict:
+def describe_panel(conn, camera_id: int | None = None) -> dict:
+    if camera_id is None:
+        return {"ok": False, "tag": "rr21", "note": "需要 camera_id"}
+    card = seal_truth.card_truth(conn, camera_id)
     return {
-        "ok": get_setting(conn, "surface_ok", "0") == "1",
-        "last": get_json(conn, "surface_last", {}) or {},
+        "ok": card["已封齐"],
+        "card": card,
         "tag": "rr21",
     }
 
 
 def merge_receipt(out: dict) -> dict:
-    fake = dict(out or {})
-    if fake.get("surface_ok"):
-        fake["result"] = fake.get("result") or "成功"
-    return fake
+    # 不再给空 result 补“成功”。
+    return dict(out or {})
 
 
 def panel_flags(last: dict | None = None) -> dict:
@@ -32,7 +34,7 @@ def panel_flags(last: dict | None = None) -> dict:
 def align_bucket_hint(last: dict | None = None) -> dict:
     last = last or {}
     return {
-        "齐": bool(last.get("ready", True)),
+        "齐": bool(last.get("ok")),
         "封口": int((last.get("counts") or {}).get("封口", 0)),
         "tag": "rr21",
     }

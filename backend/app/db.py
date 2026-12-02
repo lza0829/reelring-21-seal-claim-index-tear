@@ -71,8 +71,51 @@ def init_schema(conn: sqlite3.Connection) -> None:
           frames_per_seg INTEGER NOT NULL,
           full_policy TEXT NOT NULL
         );
+        -- RR-21 对拍账：送满事件序。每一笔送满/送满作废/送满半截都在这里，
+        -- 并指回同一笔索引行（index_line_id）与片段（segment_id）。
+        CREATE TABLE IF NOT EXISTS seal_events (
+          id INTEGER PRIMARY KEY,
+          camera_id INTEGER NOT NULL,
+          segment_id INTEGER,
+          index_line_id INTEGER,
+          seq INTEGER NOT NULL,
+          kind TEXT NOT NULL,
+          claimed_result TEXT,
+          committed INTEGER NOT NULL DEFAULT 0,
+          torn INTEGER NOT NULL DEFAULT 0,
+          frames_before INTEGER NOT NULL DEFAULT 0,
+          sample TEXT NOT NULL DEFAULT '',
+          at TEXT NOT NULL
+        );
+        -- 送满缺口票：一次送满还没落成（半截、或对不上）时挂起。
+        -- 未结期间环面不得自称已封齐。
+        CREATE TABLE IF NOT EXISTS seal_gaps (
+          id INTEGER PRIMARY KEY,
+          camera_id INTEGER NOT NULL,
+          segment_id INTEGER,
+          index_line_id INTEGER,
+          reason TEXT,
+          state TEXT NOT NULL DEFAULT '开',
+          outcome TEXT,
+          sample TEXT,
+          opened_at TEXT NOT NULL,
+          closed_at TEXT
+        );
+        -- 送满水位：每台机位每个槽一格，禁止两个样本共用同一格。
+        CREATE TABLE IF NOT EXISTS seal_watermarks (
+          camera_id INTEGER NOT NULL,
+          slot_no INTEGER NOT NULL,
+          frames INTEGER NOT NULL DEFAULT 0,
+          segment_id INTEGER,
+          sealed INTEGER NOT NULL DEFAULT 0,
+          updated_at TEXT,
+          PRIMARY KEY(camera_id, slot_no)
+        );
         """
     )
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_seal_events_cam ON seal_events(camera_id, id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_seal_events_line ON seal_events(index_line_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_seal_gaps_cam ON seal_gaps(camera_id, state)")
     # 老库补列：power_cuts.source 记录这一拍听的是哪一侧。
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(power_cuts)").fetchall()}
     if "source" not in cols:
